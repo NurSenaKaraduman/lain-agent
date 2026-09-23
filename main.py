@@ -94,6 +94,12 @@ with open(
 
     SYSTEM_PROMPT = dosya.read()
 
+# Lain'in hangi ortamda çalıştığını belirle
+# Determine which environment Lain is running in
+if os.getenv("RENDER") == "true":
+    CALISMA_ORTAMI = "Render bulut sunucusu"
+else:
+    CALISMA_ORTAMI = "Sena'nın yerel bilgisayarı"
 
 # Lain'in kalıcı SQLite hafızasını başlat
 # Initialize Lain's persistent SQLite memory
@@ -189,6 +195,16 @@ async def geminiden_cevap_al(mesaj):
                     model=model,
                     contents=f"""
 {SYSTEM_PROMPT}
+
+contents=f"""
+{SYSTEM_PROMPT}
+
+Çalışma ortamın:
+{CALISMA_ORTAMI}
+
+Bu çalışma ortamı bilgisi gerçektir.
+Sena çalışma ortamını sorduğunda bu bilgiyi kullan.
+Çalışma ortamını tahmin etme veya uydurma.
 
 Aşağıda Sena ile yaptığın yakın konuşmaların bir kısmı bulunuyor.
 
