@@ -196,9 +196,6 @@ async def geminiden_cevap_al(mesaj):
                     contents=f"""
 {SYSTEM_PROMPT}
 
-contents=f"""
-{SYSTEM_PROMPT}
-
 Çalışma ortamın:
 {CALISMA_ORTAMI}
 
