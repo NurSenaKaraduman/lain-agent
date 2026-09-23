@@ -1,0 +1,4 @@
+google-genai
+python-telegram-bot[webhooks]
+python-dotenv
+psycopg[binary]

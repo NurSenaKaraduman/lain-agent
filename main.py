@@ -1,0 +1,786 @@
+import os
+import asyncio
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from google import genai
+from google.genai import errors, types
+
+from telegram import Update
+from telegram.constants import ChatAction
+
+from telegram.ext import (
+    ApplicationBuilder,
+    CommandHandler,
+    MessageHandler,
+    ContextTypes,
+    filters,
+)
+
+
+from memory import (
+    hafizayi_baslat,
+    mesaj_kaydet,
+    hafiza_metni_olustur,
+    uzun_hafiza_metni_olustur,
+    son_mesajlarda_ilgi_var_mi,
+)
+
+
+
+# Projenin ana klasörünü bul
+# Find the project's main folder
+BASE_DIR = Path(__file__).resolve().parent
+
+
+# .env dosyasındaki gizli bilgileri yükle
+# Load secret values from the .env file
+load_dotenv(
+    BASE_DIR / ".env"
+)
+
+
+# Gizli bilgileri ortam değişkenlerinden al
+# Get secret values from environment variables
+GEMINI_API_KEY = os.getenv(
+    "GEMINI_API_KEY"
+)
+
+TELEGRAM_BOT_TOKEN = os.getenv(
+    "TELEGRAM_BOT_TOKEN"
+)
+
+ALLOWED_USER_ID = os.getenv(
+    "ALLOWED_TELEGRAM_USER_ID"
+)
+
+
+# Eksik Gemini anahtarı varsa programı durdur
+# Stop the program if the Gemini key is missing
+if not GEMINI_API_KEY:
+
+    raise ValueError(
+        "GEMINI_API_KEY .env dosyasında bulunamadı."
+    )
+
+
+# Eksik Telegram tokenı varsa programı durdur
+# Stop the program if the Telegram token is missing
+if not TELEGRAM_BOT_TOKEN:
+
+    raise ValueError(
+        "TELEGRAM_BOT_TOKEN .env dosyasında bulunamadı."
+    )
+
+
+# Gemini istemcisini oluştur
+# Create the Gemini client
+gemini_client = genai.Client(
+    api_key=GEMINI_API_KEY
+)
+
+
+# Lain'in karakter dosyasını oku
+# Read Lain's personality file
+PERSONA_PATH = BASE_DIR / "persona.txt"
+
+
+with open(
+    PERSONA_PATH,
+    "r",
+    encoding="utf-8"
+) as dosya:
+
+    SYSTEM_PROMPT = dosya.read()
+
+
+# Lain'in kalıcı SQLite hafızasını başlat
+# Initialize Lain's persistent SQLite memory
+hafizayi_baslat()
+
+
+# Kullanacağımız Gemini modelleri
+# Gemini models that we will use
+MODELLER = [
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+]
+
+
+# Gemini'den güvenli şekilde cevap almaya çalış
+# Try to get a response from Gemini safely
+async def geminiden_cevap_al(mesaj):
+
+    son_hata: Exception | None = None
+
+
+    # Son 15 mesajı kalıcı hafızadan getir
+    # Get the last 15 messages from persistent memory
+    gecmis = hafiza_metni_olustur(
+        limit=15
+    )
+
+
+    # Önce yakın hafızada ilgili bilgi var mı kontrol et
+    # First check whether relevant information exists in recent memory
+    yakin_hafizada_var = son_mesajlarda_ilgi_var_mi(
+        mesaj,
+        limit=15
+    )
+
+    # Hafıza kontrol sonucunu terminalde göster
+    # Show the memory check result in the terminal
+    print(
+        f"Hafıza kontrol sonucu: {yakin_hafizada_var}"
+    )
+
+    # Yakın hafızada ilgili bilgi varsa tüm geçmişi tarama
+    # Do not search the entire history if recent memory is sufficient
+    if yakin_hafizada_var:
+
+        ilgili_anilar = (
+            "İlgili bilgi yakın konuşma geçmişinde bulundu. "
+            "Uzun dönem hafıza taranmadı."
+        )
+
+        print(
+            "Hafıza: Son 15 mesaj yeterli."
+        )
+
+
+    else:
+
+        print(
+            "Hafıza: Son 15 mesajda ilgili bilgi bulunamadı. "
+            "Uzun dönem hafıza taranıyor..."
+        )
+
+        ilgili_anilar = uzun_hafiza_metni_olustur(
+            mesaj,
+            limit=8
+        )
+
+
+    # Bütün model listesini en fazla 2 tur dene
+    # Try the entire model list for up to 2 rounds
+    for tur in range(1, 3):
+
+        print(
+            f"\n--- Gemini deneme turu {tur}/2 ---"
+        )
+
+
+        # Her modeli sırayla dene
+        # Try each model one by one
+        for model in MODELLER:
+
+            try:
+
+                print(
+                    f"Gemini deneniyor: {model}"
+                )
+
+
+                response = await gemini_client.aio.models.generate_content(
+                    model=model,
+                    contents=f"""
+{SYSTEM_PROMPT}
+
+Aşağıda Sena ile yaptığın yakın konuşmaların bir kısmı bulunuyor.
+
+Yakın konuşma geçmişi:
+{gecmis}
+
+Gerekirse uzun dönem hafızadan bulunan ilgili kayıtlar:
+{ilgili_anilar}
+
+Önemli:
+Eski kayıtları yalnızca gerçekten ilgiliyse kullan.
+Bir kayıt alakasız görünüyorsa cevaba zorla dahil etme.
+Bir bilgiyi hatırlamıyorsan uydurma.
+
+Sena'nın yeni mesajı:
+{mesaj}
+"""
+                )
+
+
+                if response.text:
+
+                    print(
+                        f"Cevap veren model: {model}"
+                    )
+
+                    return response.text
+
+
+            # 503 gibi geçici Google sunucu hatalarını yakala
+            # Catch temporary Google server errors such as 503
+            except errors.ServerError as hata:
+
+                son_hata = hata
+
+                print(
+                    f"{model} yoğun veya geçici olarak "
+                    "kullanılamıyor."
+                )
+
+                await asyncio.sleep(2)
+
+
+            # Diğer beklenmeyen hataları yakala
+            # Catch other unexpected errors
+            except Exception as hata:
+
+                son_hata = hata
+
+                print(
+                    f"{model} hatası: {hata}"
+                )
+
+                await asyncio.sleep(1)
+
+
+        # İlk tur başarısızsa kısa süre bekle
+        # Wait briefly if the first round fails
+        if tur == 1:
+
+            print(
+                "Bütün modeller meşgul. "
+                "5 saniye bekleyip yeniden deneniyor..."
+            )
+
+            await asyncio.sleep(5)
+
+
+    # İki turdan sonra hâlâ cevap yoksa hata ver
+    # Raise an error if there is still no response after two rounds
+    raise RuntimeError(
+        "Gemini modellerine iki deneme turundan sonra "
+        "hâlâ ulaşılamıyor. "
+        f"Son hata: {son_hata}"
+    )
+
+# Google Search kullanarak güncel internet araştırması yap
+# Search the live web using Google Search
+async def internetten_ara(sorgu):
+
+    son_hata: Exception | None = None
+
+    # Google Search aracını hazırla
+    # Prepare the Google Search tool
+    search_tool = types.Tool(
+        google_search=types.GoogleSearch()
+    )
+
+    search_config = types.GenerateContentConfig(
+        tools=[search_tool]
+    )
+
+    # Çalışan ilk Gemini modelini kullan
+    # Use the first available Gemini model
+    for model in MODELLER:
+
+        try:
+
+            print(
+                f"Web araması için model deneniyor: {model}"
+            )
+
+            response = await gemini_client.aio.models.generate_content(
+                model=model,
+                contents=f"""
+{SYSTEM_PROMPT}
+
+Şimdi canlı internet araştırması yap.
+
+Sena'nın araştırmak istediği konu:
+{sorgu}
+
+Kurallar:
+- Güncel bilgiler için Google Search kullan.
+- Kaynaksız kesin iddialar uydurma.
+- Birbiriyle çelişen kaynaklar varsa bunu belirt.
+- Cevabı Türkçe ve anlaşılır yaz.
+- Gereksiz uzun yazma.
+""",
+                config=search_config
+            )
+
+            if response.text:
+
+                print(
+                    f"Web aramasına cevap veren model: {model}"
+                )
+
+                return response
+
+
+        except errors.ServerError as hata:
+
+            son_hata = hata
+
+            print(
+                f"{model} web aramasında yoğun. "
+                "Diğer modele geçiliyor..."
+            )
+
+            await asyncio.sleep(2)
+
+
+        except Exception as hata:
+
+            son_hata = hata
+
+            print(
+                f"{model} web arama hatası: {hata}"
+            )
+
+            await asyncio.sleep(1)
+
+
+    raise RuntimeError(
+        "İnternet araştırması şu anda yapılamadı. "
+        f"Son hata: {son_hata}"
+    )
+
+# Google Search cevabındaki kaynakları çıkar
+# Extract sources from a Google Search grounded response
+def kaynaklari_cikar(response):
+
+    kaynaklar = []
+
+    try:
+
+        metadata = (
+            response
+            .candidates[0]
+            .grounding_metadata
+        )
+
+        chunks = metadata.grounding_chunks or []
+
+        for chunk in chunks:
+
+            if chunk.web:
+
+                baslik = chunk.web.title or "Kaynak"
+                link = chunk.web.uri
+
+                kaynak = f"- {baslik}\n{link}"
+
+                if kaynak not in kaynaklar:
+                    kaynaklar.append(kaynak)
+
+    except Exception:
+
+        pass
+
+    return kaynaklar
+
+# Uzun mesajları Telegram'ın sınırına göre böl
+# Split long messages according to Telegram's limit
+async def uzun_mesaj_gonder(
+    update,
+    metin
+):
+
+    parca_boyutu = 4000
+
+
+    for i in range(
+        0,
+        len(metin),
+        parca_boyutu
+    ):
+
+        await update.message.reply_text(
+            metin[
+                i:i + parca_boyutu
+            ]
+        )
+
+# Lain cevap hazırlarken "yazıyor..." göstergesini canlı tut
+# Keep the "typing..." indicator active while Lain prepares a response
+async def yaziyor_goster(bot, chat_id):
+
+    try:
+
+        while True:
+
+            await bot.send_chat_action(
+                chat_id=chat_id,
+                action=ChatAction.TYPING
+            )
+
+            # Telegram göstergesini kaybetmeden yenile
+            # Refresh before Telegram removes the indicator
+            await asyncio.sleep(4)
+
+    except asyncio.CancelledError:
+
+        # Lain cevap verdiğinde döngüyü sessizce bitir
+        # Quietly stop the loop when Lain has replied
+        pass
+
+# /start komutu
+# /start command
+async def start(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    await update.message.reply_text(
+        "Merhaba Sena. Ben Lain.\n"
+        "Gemini bağlantım ve hafızam aktif."
+    )
+
+
+# /id komutu
+# /id command
+async def show_id(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    user_id = (
+        update.effective_user.id
+    )
+
+
+    await update.message.reply_text(
+        f"Telegram User ID'n:\n{user_id}"
+    )
+
+# /ara komutu ile internet araştırması yap
+# Search the internet with the /ara command
+async def ara(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    user_id = update.effective_user.id
+
+    if (
+        ALLOWED_USER_ID
+        and str(user_id) != ALLOWED_USER_ID
+    ):
+
+        await update.message.reply_text(
+            "Bu bot özel kullanıma ayrılmış."
+        )
+
+        return
+
+
+    # /ara komutundan sonraki kelimeleri al
+    # Get the words after the /ara command
+    sorgu = " ".join(
+        context.args
+    )
+
+
+    if not sorgu:
+
+        await update.message.reply_text(
+            "Ne araştırmamı istediğini yaz tatlım.\n\n"
+            "Örnek:\n"
+            "/ara bugün yapay zekada ne oldu?"
+        )
+
+        return
+
+
+    typing_task = asyncio.create_task(
+        yaziyor_goster(
+            context.bot,
+            update.effective_chat.id
+        )
+    )
+
+
+    try:
+
+        response = await internetten_ara(
+            sorgu
+        )
+
+        cevap = response.text
+
+        kaynaklar = kaynaklari_cikar(
+            response
+        )
+
+
+        if kaynaklar:
+
+            cevap += (
+                "\n\nKaynaklar:\n"
+                + "\n\n".join(kaynaklar[:5])
+            )
+
+
+        await uzun_mesaj_gonder(
+            update,
+            cevap
+        )
+
+
+    except Exception as hata:
+
+        print(
+            f"Web arama hatası: {hata}"
+        )
+
+        await update.message.reply_text(
+            "İnternet araştırmasında geçici bir sorun çıktı."
+        )
+
+
+    finally:
+
+        typing_task.cancel()
+
+        try:
+            await typing_task
+
+        except asyncio.CancelledError:
+            pass
+
+# Normal Telegram mesajlarını işle
+# Handle normal Telegram messages
+
+async def cevapla(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    user_id = update.effective_user.id
+
+
+    # Botu yalnızca izin verilen kullanıcı kullanabilsin
+    # Allow only the authorized user to use the bot
+    if (
+        ALLOWED_USER_ID
+        and str(user_id) != ALLOWED_USER_ID
+    ):
+
+        await update.message.reply_text(
+            "Bu bot özel kullanıma ayrılmış."
+        )
+
+        return
+
+
+    # Sena'nın gönderdiği mesajı al
+    # Get the message sent by Sena
+    kullanici_mesaji = update.message.text
+
+
+    # Lain cevap verene kadar "yazıyor..." göstergesini çalıştır
+    # Keep the "typing..." indicator active until Lain replies
+    typing_task = asyncio.create_task(
+        yaziyor_goster(
+            context.bot,
+            update.effective_chat.id
+        )
+    )
+
+
+    try:
+
+        # Gemini'den cevap al
+        # Get a response from Gemini
+        cevap = await geminiden_cevap_al(
+            kullanici_mesaji
+        )
+
+
+        # Sena'nın mesajını kalıcı hafızaya kaydet
+        # Save Sena's message to persistent memory
+        mesaj_kaydet(
+            "user",
+            kullanici_mesaji
+        )
+
+
+        # Lain'in cevabını kalıcı hafızaya kaydet
+        # Save Lain's response to persistent memory
+        mesaj_kaydet(
+            "assistant",
+            cevap
+        )
+
+
+        # Cevabı Telegram'a gönder
+        # Send the response to Telegram
+        await uzun_mesaj_gonder(
+            update,
+            cevap
+        )
+
+
+    except Exception as hata:
+
+        # Terminalde gerçek hatayı göster
+        # Show the real error in the terminal
+        print(
+            f"Lain hata yakaladı: {hata}"
+        )
+
+
+        await update.message.reply_text(
+            "Gemini tarafında geçici bir "
+            "bağlantı sorunu var. "
+            "Biraz sonra tekrar deneyebilirsin."
+        )
+
+
+    finally:
+
+        # Cevap hazır olduğunda "yazıyor..." döngüsünü durdur
+        # Stop the "typing..." loop when the response is ready
+        typing_task.cancel()
+
+        try:
+            await typing_task
+
+        except asyncio.CancelledError:
+            pass
+
+    
+
+
+# Telegram uygulamasını oluştur
+# Create the Telegram application
+app = (
+    ApplicationBuilder()
+    .token(
+        TELEGRAM_BOT_TOKEN
+    )
+    .build()
+)
+
+
+# /start komutunu bota ekle
+# Add the /start command to the bot
+app.add_handler(
+    CommandHandler(
+        "start",
+        start
+    )
+)
+
+
+# /id komutunu bota ekle
+# Add the /id command to the bot
+app.add_handler(
+    CommandHandler(
+        "id",
+        show_id
+    )
+)
+
+app.add_handler(
+    CommandHandler(
+        "ara",
+        ara
+    )
+)
+
+# Normal yazılı mesajları Lain'e yönlendir
+# Route normal text messages to Lain
+app.add_handler(
+    MessageHandler(
+        filters.TEXT
+        & ~filters.COMMAND,
+        cevapla
+    )
+)
+
+
+print(
+    "Lain Telegram'da aktif..."
+)
+
+print(
+    "LAIN SURUM: HAFIZA-KONTROL-V2"
+)
+
+print(
+    "SQLite hafızası aktif. "
+    "Yakın bağlam limiti: 15 mesaj."
+)
+
+
+# Telegram mesajlarını sürekli dinle
+# Continuously listen for Telegram messages
+# Render'ın verdiği portu al
+# Get the port provided by Render
+PORT = int(
+    os.getenv(
+        "PORT",
+        "10000"
+    )
+)
+
+
+# Render'ın otomatik oluşturduğu public adres
+# Public URL automatically provided by Render
+RENDER_EXTERNAL_URL = os.getenv(
+    "RENDER_EXTERNAL_URL"
+)
+
+
+# Telegram webhook güvenlik anahtarı
+# Telegram webhook security secret
+WEBHOOK_SECRET = os.getenv(
+    "WEBHOOK_SECRET"
+)
+
+
+# Render üzerinde çalışıyorsak webhook kullan
+# Use webhook when running on Render
+if os.getenv("RENDER") == "true":
+
+    if not RENDER_EXTERNAL_URL:
+        raise ValueError(
+            "RENDER_EXTERNAL_URL bulunamadı."
+        )
+
+    if not WEBHOOK_SECRET:
+        raise ValueError(
+            "WEBHOOK_SECRET bulunamadı."
+        )
+
+
+    print(
+        "Lain bulutta webhook modunda aktif..."
+    )
+
+
+    app.run_webhook(
+        listen="0.0.0.0",
+        port=PORT,
+        url_path="telegram",
+        webhook_url=(
+            f"{RENDER_EXTERNAL_URL}/telegram"
+        ),
+        secret_token=WEBHOOK_SECRET,
+        drop_pending_updates=False,
+    )
+
+
+# Kendi bilgisayarımızda çalışıyorsak polling kullan
+# Use polling when running on the local computer
+else:
+
+    print(
+        "Lain yerelde polling modunda aktif..."
+    )
+
+    app.run_polling()
