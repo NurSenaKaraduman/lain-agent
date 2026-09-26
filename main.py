@@ -1,5 +1,6 @@
 import os
 import asyncio
+import io
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -564,6 +565,165 @@ async def ara(
         except asyncio.CancelledError:
             pass
 
+# Telegram'dan gelen görseli analiz et
+# Analyze an image received from Telegram
+async def gorsel_cevapla(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    user_id = update.effective_user.id
+
+    # Yalnızca Sena kullanabilsin
+    # Allow only Sena to use the bot
+    if (
+        ALLOWED_USER_ID
+        and str(user_id) != ALLOWED_USER_ID
+    ):
+        return
+
+
+    typing_task = asyncio.create_task(
+        yaziyor_goster(
+            context.bot,
+            update.effective_chat.id
+        )
+    )
+
+
+    try:
+
+        # Telegram en yüksek çözünürlüklü fotoğrafı sona koyar
+        # Telegram puts the highest-resolution photo last
+        fotograf = update.message.photo[-1]
+
+        telegram_file = await fotograf.get_file()
+
+
+        # Görseli RAM'e indir
+        # Download the image into memory
+        buffer = io.BytesIO()
+
+        await telegram_file.download_to_memory(
+            out=buffer
+        )
+
+        image_bytes = buffer.getvalue()
+
+
+        # Fotoğrafla birlikte yazı gönderildiyse onu da kullan
+        # Use the caption too if one was sent with the photo
+        kullanici_notu = (
+            update.message.caption
+            or "Bu görseli incele ve bana gördüklerini anlat."
+        )
+
+
+        son_hata = None
+
+
+        for model in MODELLER:
+
+            try:
+
+                print(
+                    f"Görsel için model deneniyor: {model}"
+                )
+
+
+                response = await gemini_client.aio.models.generate_content(
+                    model=model,
+                    contents=[
+                        f"""
+{SYSTEM_PROMPT}
+
+Çalışma ortamın:
+{CALISMA_ORTAMI}
+
+Sena sana bir görsel gönderdi.
+
+Sena'nın görselle birlikte söylediği:
+{kullanici_notu}
+
+Görselde gerçekten gördüğün şeylere dayan.
+Göremediğin ayrıntıları uydurma.
+Sena soru sormuşsa doğrudan sorusuna cevap ver.
+""",
+                        types.Part.from_bytes(
+                            data=image_bytes,
+                            mime_type="image/jpeg"
+                        )
+                    ]
+                )
+
+
+                if response.text:
+
+                    mesaj_kaydet(
+                        "user",
+                        f"[Görsel] {kullanici_notu}"
+                    )
+
+                    mesaj_kaydet(
+                        "assistant",
+                        response.text
+                    )
+
+                    await uzun_mesaj_gonder(
+                        update,
+                        response.text
+                    )
+
+                    return
+
+
+            except errors.ServerError as hata:
+
+                son_hata = hata
+
+                print(
+                    f"{model} görsel analizinde yoğun."
+                )
+
+                await asyncio.sleep(2)
+
+
+            except Exception as hata:
+
+                son_hata = hata
+
+                print(
+                    f"{model} görsel hatası: {hata}"
+                )
+
+
+        raise RuntimeError(
+            f"Görsel analiz edilemedi. Son hata: {son_hata}"
+        )
+
+
+    except Exception as hata:
+
+        print(
+            f"Görsel işleme hatası: {hata}"
+        )
+
+        await update.message.reply_text(
+            "Görseli şu anda okuyamadım tatlım. "
+            "Biraz sonra tekrar deneyelim."
+        )
+
+
+    finally:
+
+        typing_task.cancel()
+
+        try:
+            await typing_task
+
+        except asyncio.CancelledError:
+            pass
+
 # Normal Telegram mesajlarını işle
 # Handle normal Telegram messages
 
@@ -702,6 +862,25 @@ app.add_handler(
     CommandHandler(
         "ara",
         ara
+    )
+)
+
+# Fotoğrafları Lain'e yönlendir
+# Route photos to Lain
+app.add_handler(
+    MessageHandler(
+        filters.PHOTO,
+        gorsel_cevapla
+    )
+)
+
+
+# Ses kayıtlarını Lain'e yönlendir
+# Route voice messages to Lain
+app.add_handler(
+    MessageHandler(
+        filters.VOICE,
+        ses_cevapla
     )
 )
 
