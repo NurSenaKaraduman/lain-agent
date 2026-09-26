@@ -124,32 +124,66 @@ MODELLER = [
 
 # Sena'nın mesajının görsel araması gerektirip gerektirmediğine karar ver
 # Decide whether Sena's message requires an image search
+# Görsel isteğini konuşma bağlamıyla birlikte çözümle
+# Resolve an image request together with conversation context
 async def gorsel_istegini_cozumle(mesaj: str):
+
+    # Son konuşmaları getir
+    # Get recent conversation history
+    gecmis = hafiza_metni_olustur(
+        limit=15
+    )
 
     karar_promptu = f"""
 {SYSTEM_PROMPT}
 
-Sena'nın mesajı:
-{mesaj}
-
 Sen Lain'sin.
+
+Aşağıda Sena ile yakın konuşma geçmişin var:
+
+{gecmis}
+
+Sena'nın şu anki mesajı:
+
+{mesaj}
 
 Elinde internette gerçek görseller arayabilen bir araç var.
 
-Sena senden bir görsel, fotoğraf, profil resmi, meme, görsel örnek
-veya internette bulabileceğin bir görüntü istiyorsa bu aracı kullanabilirsin.
+Sena senden bir görsel, fotoğraf, profil resmi, meme,
+görsel örnek veya internette bulabileceğin bir görüntü istiyorsa
+bu aracı kullanabilirsin.
 
-ÖNEMLİ:
+ÇOK ÖNEMLİ:
+
+Yeni mesajı tek başına değerlendirme.
+Önce yakın konuşma geçmişine bak.
+
+Örneğin Sena:
+"başka seç"
+"daha doğal olsun"
+"daha az yapay"
+"erkek olan bir şey seç"
+"öncekini sevmedim"
+
+gibi bir devam mesajı yazarsa,
+önceki görsel isteğinin devamı olduğunu anlamalısın.
+
+Arama sorgusunu oluştururken:
+- önceki konuşmadaki tercihleri koru,
+- Sena'nın yeni düzeltmesini ekle,
+- kendi kimliğin ve personanla çelişme,
+- profil fotoğrafını kendin için seçiyorsan sana uygun bir sorgu üret.
+
 Sadece görsel hakkında konuşmak ile gerçekten görsel istemek farklıdır.
-Sena gerçekten bir görsel göndermeni veya bulmanı istiyorsa USE_IMAGE yaz.
 
 Görsel gerekmiyorsa yalnızca:
+
 NO_IMAGE
 
-Görsel gerekiyorsa tam olarak şu formatta cevap ver:
+Görsel gerekiyorsa tam olarak:
 
 USE_IMAGE
-SEARCH: Brave'de aranacak kısa ve iyi İngilizce sorgu
+SEARCH: kısa ve iyi İngilizce Brave görsel arama sorgusu
 CAPTION: Sena'ya fotoğrafla birlikte söylemek istediğin kısa doğal mesaj
 
 Başka hiçbir şey yazma.
@@ -157,63 +191,77 @@ Başka hiçbir şey yazma.
 
     son_hata = None
 
-    for model in MODELLER:
+    # İki tur dene
+    # Try two rounds
+    for tur in range(1, 3):
 
-        try:
-            response = await gemini_client.aio.models.generate_content(
-                model=model,
-                contents=karar_promptu
-            )
+        for model in MODELLER:
 
-            if not response.text:
-                continue
+            try:
+                response = await gemini_client.aio.models.generate_content(
+                    model=model,
+                    contents=karar_promptu
+                )
 
-            karar = response.text.strip()
+                if not response.text:
+                    continue
 
-            print(
-                f"Görsel arama kararı: {karar}"
-            )
+                karar = response.text.strip()
 
-            if not karar.startswith("USE_IMAGE"):
-                return None
+                print(
+                    f"Görsel arama kararı: {karar}"
+                )
 
-            sorgu = None
-            caption = None
+                if not karar.startswith("USE_IMAGE"):
+                    return None
 
-            for satir in karar.splitlines():
+                sorgu = None
+                caption = None
 
-                if satir.startswith("SEARCH:"):
-                    sorgu = satir.replace(
-                        "SEARCH:",
-                        "",
-                        1
-                    ).strip()
+                for satir in karar.splitlines():
 
-                elif satir.startswith("CAPTION:"):
-                    caption = satir.replace(
-                        "CAPTION:",
-                        "",
-                        1
-                    ).strip()
+                    if satir.startswith("SEARCH:"):
+                        sorgu = satir.replace(
+                            "SEARCH:",
+                            "",
+                            1
+                        ).strip()
 
-            if not sorgu:
-                return None
+                    elif satir.startswith("CAPTION:"):
+                        caption = satir.replace(
+                            "CAPTION:",
+                            "",
+                            1
+                        ).strip()
 
-            return {
-                "sorgu": sorgu,
-                "caption": caption or "Bunu seçtim."
-            }
+                if not sorgu:
+                    continue
 
-        except errors.ServerError as hata:
-            son_hata = hata
-            await asyncio.sleep(2)
+                return {
+                    "sorgu": sorgu,
+                    "caption": caption or "Bunu seçtim."
+                }
 
-        except Exception as hata:
-            son_hata = hata
-            print(
-                f"Görsel karar hatası: {hata}"
-            )
-            await asyncio.sleep(1)
+            except errors.ServerError as hata:
+                son_hata = hata
+
+                print(
+                    f"{model} görsel kararında yoğun."
+                )
+
+                await asyncio.sleep(2)
+
+            except Exception as hata:
+                son_hata = hata
+
+                print(
+                    f"{model} görsel karar hatası: {hata}"
+                )
+
+                await asyncio.sleep(1)
+
+        if tur == 1:
+            await asyncio.sleep(3)
 
     print(
         f"Görsel kararı alınamadı: {son_hata}"
@@ -221,6 +269,488 @@ Başka hiçbir şey yazma.
 
     return None
 
+# Brave sonuçları arasından görselleri gerçekten görerek seçim yap
+# Choose among Brave results by actually viewing the images
+async def lain_gorsel_sec(
+    sonuclar: list[dict],
+    kullanici_mesaji: str,
+    arama_sorgusu: str
+):
+
+    gecmis = hafiza_metni_olustur(
+        limit=15
+    )
+
+    adaylar = []
+
+    # En fazla 5 görsel hazırla
+    # Prepare at most 5 images
+    for sonuc in sonuclar[:5]:
+
+        gorsel_url = (
+            sonuc.get("image_url")
+            or sonuc.get("thumbnail_url")
+        )
+
+        if not gorsel_url:
+            continue
+
+        try:
+
+            async with httpx.AsyncClient(
+                timeout=20.0,
+                follow_redirects=True
+            ) as client:
+
+                response = await client.get(
+                    gorsel_url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0"
+                    }
+                )
+
+                response.raise_for_status()
+
+            mime_type = (
+                response.headers
+                .get("content-type", "image/jpeg")
+                .split(";")[0]
+            )
+
+            if not mime_type.startswith("image/"):
+                continue
+
+            adaylar.append(
+                {
+                    "sonuc": sonuc,
+                    "bytes": response.content,
+                    "mime_type": mime_type
+                }
+            )
+
+        except Exception as hata:
+
+            print(
+                f"Aday görsel indirilemedi: {hata}"
+            )
+
+    if not adaylar:
+        return None
+
+
+    secim_promptu = f"""
+{SYSTEM_PROMPT}
+
+Sen Lain'sin.
+
+Yakın konuşma geçmişin:
+
+{gecmis}
+
+Sena'nın son mesajı:
+
+{kullanici_mesaji}
+
+Brave için oluşturduğun arama sorgusu:
+
+{arama_sorgusu}
+
+Şimdi sana arama sonuçlarından birkaç GERÇEK GÖRSEL gösterilecek.
+
+Bunların arasından kendin seçim yap.
+
+Özellikle Sena'nın yakın konuşmada söylediği düzeltmeleri dikkate al.
+
+Eğer kendine profil fotoğrafı seçiyorsan:
+- kendi personana uygun olsun,
+- önceki konuşmadaki kimlik özelliklerinle çelişmesin,
+- bariz stok görsel hissi verenleri mümkünse ele,
+- üzerinde büyük watermark/yazı bulunanları mümkünse ele,
+- yapay veya aşırı üretilmiş görünenleri Sena bunu istemiyorsa ele,
+- görüntünün içeriğine gerçekten bakarak karar ver.
+
+Tam olarak şu formatta cevap ver:
+
+CHOICE: 1
+CAPTION: Bu görseli neden seçtiğini Sena'ya doğal biçimde söyle.
+
+Sadece gösterilen aday numaralarından birini seç.
+"""
+
+    contents = [
+        secim_promptu
+    ]
+
+    # Her görseli numarasıyla modele göster
+    # Show each image to the model with its number
+    for index, aday in enumerate(
+        adaylar,
+        start=1
+    ):
+
+        contents.append(
+            f"ADAY {index}"
+        )
+
+        contents.append(
+            types.Part.from_bytes(
+                data=aday["bytes"],
+                mime_type=aday["mime_type"]
+            )
+        )
+
+
+    son_hata = None
+
+    for tur in range(1, 3):
+
+        for model in MODELLER:
+
+            try:
+
+                print(
+                    f"Görsel seçimi için model deneniyor: {model}"
+                )
+
+                response = await gemini_client.aio.models.generate_content(
+                    model=model,
+                    contents=contents
+                )
+
+                if not response.text:
+                    continue
+
+                secim_metni = response.text.strip()
+
+                print(
+                    f"Lain görsel seçimi: {secim_metni}"
+                )
+
+                secilen_numara = None
+                caption = None
+
+                for satir in secim_metni.splitlines():
+
+                    if satir.startswith("CHOICE:"):
+
+                        numara_metni = satir.replace(
+                            "CHOICE:",
+                            "",
+                            1
+                        ).strip()
+
+                        try:
+                            secilen_numara = int(
+                                numara_metni
+                            )
+                        except ValueError:
+                            pass
+
+                    elif satir.startswith("CAPTION:"):
+
+                        caption = satir.replace(
+                            "CAPTION:",
+                            "",
+                            1
+                        ).strip()
+
+
+                if (
+                    secilen_numara is None
+                    or secilen_numara < 1
+                    or secilen_numara > len(adaylar)
+                ):
+                    continue
+
+
+                secilen = adaylar[
+                    secilen_numara - 1
+                ]
+
+                return {
+                    "bytes": secilen["bytes"],
+                    "mime_type": secilen["mime_type"],
+                    "sonuc": secilen["sonuc"],
+                    "caption": caption or "Bunu seçtim."
+                }
+
+
+            except errors.ServerError as hata:
+
+                son_hata = hata
+
+                print(
+                    f"{model} görsel seçiminde yoğun."
+                )
+
+                await asyncio.sleep(2)
+
+
+            except Exception as hata:
+
+                son_hata = hata
+
+                print(
+                    f"{model} görsel seçim hatası: {hata}"
+                )
+
+                await asyncio.sleep(1)
+
+
+        if tur == 1:
+            await asyncio.sleep(3)
+
+
+    print(
+        f"Lain adaylar arasından seçim yapamadı: {son_hata}"
+    )
+
+    return None
+
+
+# Brave sonuçlarındaki görselleri görerek seçim yap
+# Choose by actually viewing the Brave image results
+async def lain_gorsel_sec(
+    sonuclar: list[dict],
+    kullanici_mesaji: str,
+    arama_sorgusu: str
+):
+    gecmis = hafiza_metni_olustur(
+        limit=15
+    )
+
+    adaylar = []
+
+    # Görselleri tek HTTP istemcisiyle indir
+    # Download images using a single HTTP client
+    async with httpx.AsyncClient(
+        timeout=20.0,
+        follow_redirects=True
+    ) as client:
+
+        for sonuc in sonuclar[:5]:
+
+            gorsel_url = (
+                sonuc.get("image_url")
+                or sonuc.get("thumbnail_url")
+            )
+
+            if not gorsel_url:
+                continue
+
+            try:
+                response = await client.get(
+                    gorsel_url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0"
+                    }
+                )
+
+                response.raise_for_status()
+
+                mime_type = (
+                    response.headers
+                    .get("content-type", "image/jpeg")
+                    .split(";")[0]
+                )
+
+                if not mime_type.startswith("image/"):
+                    continue
+
+                adaylar.append(
+                    {
+                        "bytes": response.content,
+                        "mime_type": mime_type,
+                        "sonuc": sonuc
+                    }
+                )
+
+            except Exception as hata:
+                print(
+                    f"Aday görsel indirilemedi: {hata}"
+                )
+
+    if not adaylar:
+        return None
+
+    secim_promptu = f"""
+{SYSTEM_PROMPT}
+
+Sen Lain'sin.
+
+Sena ile yakın konuşma geçmişin:
+
+{gecmis}
+
+Sena'nın şu anki mesajı:
+
+{kullanici_mesaji}
+
+İnternette yaptığın görsel aramasının sorgusu:
+
+{arama_sorgusu}
+
+Şimdi sana Brave aramasından gelen gerçek görseller gösterilecek.
+
+Bu görsellerin İÇERİĞİNİ gerçekten incele ve
+Sena'nın isteğine en uygun olanı seç.
+
+Yakın konuşmadaki düzeltmeleri de unutma.
+
+Örneğin Sena:
+- daha doğal olsun
+- daha az yapay olsun
+- başka bir tane seç
+- erkek olsun
+- önceki hoşuma gitmedi
+
+gibi şeyler söylediyse bunları yeni seçiminde uygula.
+
+Kendine profil fotoğrafı seçiyorsan kendi personana uygun davran.
+
+Mümkünse:
+- büyük watermark bulunan görselleri ele,
+- üzerinde büyük yazılar bulunanları ele,
+- bariz stok reklam görüntülerini ele,
+- Sena istemiyorsa aşırı yapay görünenleri ele,
+- kişinin/nesnenin istenen özelliklerle uyumlu olup olmadığına bak.
+
+Sadece şu formatta cevap ver:
+
+CHOICE: 1
+CAPTION: Sena'ya seçimin hakkında söylemek istediğin kısa doğal cümle
+
+CHOICE değeri yalnızca gösterilen aday numaralarından biri olmalı.
+"""
+
+    contents = [
+        secim_promptu
+    ]
+
+    # Adayların tamamını Gemini'ye gerçekten göster
+    # Actually show all candidates to Gemini
+    for index, aday in enumerate(
+        adaylar,
+        start=1
+    ):
+        baslik = (
+            aday["sonuc"].get("title")
+            or ""
+        )
+
+        contents.append(
+            f"ADAY {index}\nBaşlık: {baslik}"
+        )
+
+        contents.append(
+            types.Part.from_bytes(
+                data=aday["bytes"],
+                mime_type=aday["mime_type"]
+            )
+        )
+
+    son_hata = None
+
+    # Modelleri iki tur dene
+    # Try the models for two rounds
+    for tur in range(1, 3):
+
+        for model in MODELLER:
+
+            try:
+                print(
+                    f"Görsel seçimi için model deneniyor: {model}"
+                )
+
+                response = await gemini_client.aio.models.generate_content(
+                    model=model,
+                    contents=contents
+                )
+
+                if not response.text:
+                    continue
+
+                secim_metni = response.text.strip()
+
+                print(
+                    f"Lain görsel seçimi: {secim_metni}"
+                )
+
+                secilen_numara = None
+                caption = None
+
+                for satir in secim_metni.splitlines():
+
+                    if satir.startswith("CHOICE:"):
+                        deger = satir.replace(
+                            "CHOICE:",
+                            "",
+                            1
+                        ).strip()
+
+                        try:
+                            secilen_numara = int(
+                                deger
+                            )
+                        except ValueError:
+                            secilen_numara = None
+
+                    elif satir.startswith("CAPTION:"):
+                        caption = satir.replace(
+                            "CAPTION:",
+                            "",
+                            1
+                        ).strip()
+
+                if (
+                    secilen_numara is not None
+                    and 1 <= secilen_numara <= len(adaylar)
+                ):
+                    secilen = adaylar[
+                        secilen_numara - 1
+                    ]
+
+                    return {
+                        "bytes": secilen["bytes"],
+                        "mime_type": secilen["mime_type"],
+                        "sonuc": secilen["sonuc"],
+                        "caption": caption
+                    }
+
+            except errors.ServerError as hata:
+                son_hata = hata
+
+                print(
+                    f"{model} görsel seçiminde yoğun."
+                )
+
+                await asyncio.sleep(2)
+
+            except Exception as hata:
+                son_hata = hata
+
+                print(
+                    f"{model} görsel seçim hatası: {hata}"
+                )
+
+                await asyncio.sleep(1)
+
+        if tur == 1:
+            await asyncio.sleep(3)
+
+    # Gemini seçim yapamazsa sistem tamamen çökmesin
+    # Do not let the whole system fail if Gemini cannot choose
+    print(
+        f"Görsel seçimi yapılamadı, ilk aday kullanılacak. "
+        f"Son hata: {son_hata}"
+    )
+
+    return {
+        "bytes": adaylar[0]["bytes"],
+        "mime_type": adaylar[0]["mime_type"],
+        "sonuc": adaylar[0]["sonuc"],
+        "caption": None
+    }
 # Gemini'den güvenli şekilde cevap almaya çalış
 # Try to get a response from Gemini safely
 async def geminiden_cevap_al(mesaj):
@@ -1207,71 +1737,53 @@ async def cevapla(
 
             if sonuclar:
 
-                # Şimdilik ilk uygun sonucu kullan
-                # For now, use the first suitable result
-                sonuc = sonuclar[0]
-
-                gorsel_url = (
-                    sonuc.get("image_url")
-                    or sonuc.get("thumbnail_url")
+                # Lain adayları gerçekten görerek seçim yapsın
+                # Let Lain actually view and choose among candidates
+                secim = await lain_gorsel_sec(
+                    sonuclar,
+                    kullanici_mesaji,
+                    gorsel_istegi["sorgu"]
                 )
 
+                if secim:
 
-                # Görseli indir
-                # Download the image
-                async with httpx.AsyncClient(
-                    timeout=20.0,
-                    follow_redirects=True
-                ) as client:
-
-                    response = await client.get(
-                        gorsel_url,
-                        headers={
-                            "User-Agent": "Mozilla/5.0"
-                        }
+                    buffer = io.BytesIO(
+                        secim["bytes"]
                     )
 
-                    response.raise_for_status()
+                    buffer.name = "lain_selected_image.jpg"
 
-
-                buffer = io.BytesIO(
-                    response.content
-                )
-
-                buffer.name = "lain_image.jpg"
-
-
-                cevap = gorsel_istegi["caption"]
-
-
-                # Sena'nın mesajını hafızaya kaydet
-                # Save Sena's message to memory
-                mesaj_kaydet(
-                    "user",
-                    kullanici_mesaji
-                )
-
-
-                # Lain'in görsel gönderdiğini hafızaya kaydet
-                # Save that Lain sent an image
-                mesaj_kaydet(
-                    "assistant",
-                    (
-                        f"{cevap} "
-                        f"[Gönderilen görsel araması: "
-                        f"{gorsel_istegi['sorgu']}]"
+                    cevap = (
+                        secim.get("caption")
+                        or gorsel_istegi["caption"]
                     )
-                )
 
+                    # Sena'nın mesajını hafızaya kaydet
+                    # Save Sena's message to memory
+                    mesaj_kaydet(
+                        "user",
+                        kullanici_mesaji
+                    )
 
-                # Görseli gerçekten Telegram'a gönder
-                # Actually send the image to Telegram
-                await update.message.reply_photo(
-                    photo=buffer,
-                    caption=cevap
-                )
+                    # Lain'in görsel seçimini hafızaya kaydet
+                    # Save Lain's image choice to memory
+                    mesaj_kaydet(
+                        "assistant",
+                        (
+                            f"{cevap} "
+                            f"[Görsel araması: "
+                            f"{gorsel_istegi['sorgu']}]"
+                        )
+                    )
 
-                return
+                    # Seçilen görseli Telegram'a gönder
+                    # Send the selected image to Telegram
+                    await update.message.reply_photo(
+                        photo=buffer,
+                        caption=cevap
+                    )
+
+                    return
 
 
         # Görsel gerekmiyorsa normal Lain konuşmasına devam et
