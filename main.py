@@ -724,6 +724,169 @@ Sena soru sormuşsa doğrudan sorusuna cevap ver.
         except asyncio.CancelledError:
             pass
 
+
+# Telegram'dan gelen ses kaydını dinle ve cevap ver
+# Listen to a Telegram voice message and respond
+async def ses_cevapla(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    user_id = update.effective_user.id
+
+    # Yalnızca izin verilen kullanıcı kullanabilsin
+    # Allow only the authorized user to use this feature
+    if (
+        ALLOWED_USER_ID
+        and str(user_id) != ALLOWED_USER_ID
+    ):
+        return
+
+
+    typing_task = asyncio.create_task(
+        yaziyor_goster(
+            context.bot,
+            update.effective_chat.id
+        )
+    )
+
+
+    try:
+
+        ses = update.message.voice
+
+        telegram_file = await ses.get_file()
+
+
+        # Ses dosyasını RAM'e indir
+        # Download the audio file into memory
+        buffer = io.BytesIO()
+
+        await telegram_file.download_to_memory(
+            out=buffer
+        )
+
+        audio_bytes = buffer.getvalue()
+
+
+        mime_type = (
+            ses.mime_type
+            or "audio/ogg"
+        )
+
+
+        son_hata = None
+
+
+        for model in MODELLER:
+
+            try:
+
+                print(
+                    f"Ses için model deneniyor: {model}"
+                )
+
+
+                response = await gemini_client.aio.models.generate_content(
+                    model=model,
+                    contents=[
+                        f"""
+{SYSTEM_PROMPT}
+
+Çalışma ortamın:
+{CALISMA_ORTAMI}
+
+Sena sana bir ses kaydı gönderdi.
+
+Ses kaydını dikkatlice dinle.
+Sena'nın ne söylediğini anlamaya çalış.
+Sanki sana aynı şeyi yazılı mesaj olarak göndermiş gibi doğal biçimde cevap ver.
+
+Gerekmedikçe konuşmanın transkriptini tekrar etme.
+Doğrudan Sena'nın söylediğine cevap ver.
+
+Ses tonu hakkında yorum yapacaksan yalnızca gerçekten duyabildiğin
+özelliklere dayan.
+Sena'nın ruh hali hakkında kesin varsayım yapma.
+""",
+                        types.Part.from_bytes(
+                            data=audio_bytes,
+                            mime_type=mime_type
+                        )
+                    ]
+                )
+
+
+                if response.text:
+
+                    mesaj_kaydet(
+                        "user",
+                        "[Sena bir ses kaydı gönderdi]"
+                    )
+
+                    mesaj_kaydet(
+                        "assistant",
+                        response.text
+                    )
+
+
+                    await uzun_mesaj_gonder(
+                        update,
+                        response.text
+                    )
+
+                    return
+
+
+            except errors.ServerError as hata:
+
+                son_hata = hata
+
+                print(
+                    f"{model} ses analizinde yoğun."
+                )
+
+                await asyncio.sleep(2)
+
+
+            except Exception as hata:
+
+                son_hata = hata
+
+                print(
+                    f"{model} ses hatası: {hata}"
+                )
+
+                await asyncio.sleep(1)
+
+
+        raise RuntimeError(
+            f"Ses kaydı işlenemedi. Son hata: {son_hata}"
+        )
+
+
+    except Exception as hata:
+
+        print(
+            f"Ses işleme hatası: {hata}"
+        )
+
+        await update.message.reply_text(
+            "Ses kaydını şu anda dinleyemedim tatlım. "
+            "Biraz sonra tekrar deneyebiliriz."
+        )
+
+
+    finally:
+
+        typing_task.cancel()
+
+        try:
+            await typing_task
+
+        except asyncio.CancelledError:
+            pass
+
 # Normal Telegram mesajlarını işle
 # Handle normal Telegram messages
 
