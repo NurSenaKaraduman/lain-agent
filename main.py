@@ -1,6 +1,7 @@
 import os
 import asyncio
 import io
+import httpx
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -51,6 +52,10 @@ GEMINI_API_KEY = os.getenv(
 TELEGRAM_BOT_TOKEN = os.getenv(
     "TELEGRAM_BOT_TOKEN"
 )
+
+# Brave görsel arama anahtarı
+# Brave image search API key
+BRAVE_SEARCH_API_KEY = os.getenv("BRAVE_SEARCH_API_KEY")
 
 ALLOWED_USER_ID = os.getenv(
     "ALLOWED_TELEGRAM_USER_ID"
@@ -886,6 +891,84 @@ Sena'nın ruh hali hakkında kesin varsayım yapma.
 
         except asyncio.CancelledError:
             pass
+
+# Brave üzerinden internette görsel ara
+# Search the web for images using Brave
+async def brave_gorsel_ara(
+    sorgu: str,
+    adet: int = 8
+) -> list[dict]:
+
+    if not BRAVE_SEARCH_API_KEY:
+        raise RuntimeError(
+            "BRAVE_SEARCH_API_KEY bulunamadı."
+        )
+
+    url = (
+        "https://api.search.brave.com/"
+        "res/v1/images/search"
+    )
+
+    headers = {
+        "Accept": "application/json",
+        "X-Subscription-Token": BRAVE_SEARCH_API_KEY
+    }
+
+    params = {
+        "q": sorgu,
+        "count": min(adet, 20),
+        "safesearch": "strict",
+        "country": "ALL"
+    }
+
+    async with httpx.AsyncClient(
+        timeout=20.0,
+        follow_redirects=True
+    ) as client:
+
+        response = await client.get(
+            url,
+            headers=headers,
+            params=params
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+    sonuclar = []
+
+    for sonuc in data.get("results", []):
+
+        properties = (
+            sonuc.get("properties")
+            or {}
+        )
+
+        thumbnail = (
+            sonuc.get("thumbnail")
+            or {}
+        )
+
+        image_url = (
+            properties.get("url")
+            or thumbnail.get("src")
+        )
+
+        if not image_url:
+            continue
+
+        sonuclar.append(
+            {
+                "title": sonuc.get("title") or "",
+                "image_url": image_url,
+                "thumbnail_url": thumbnail.get("src"),
+                "source_page": sonuc.get("url"),
+                "source": sonuc.get("source") or ""
+            }
+        )
+
+    return sonuclar
 
 # Normal Telegram mesajlarını işle
 # Handle normal Telegram messages
