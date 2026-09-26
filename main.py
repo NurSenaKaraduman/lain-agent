@@ -970,6 +970,79 @@ async def brave_gorsel_ara(
 
     return sonuclar
 
+
+# Brave görsel aramasını Telegram üzerinden test et
+# Test Brave image search through Telegram
+async def testimage(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    if not context.args:
+        await update.message.reply_text(
+            "Kullanım: /testimage humanoid robot"
+        )
+        return
+
+    sorgu = " ".join(context.args)
+
+    try:
+        sonuclar = await brave_gorsel_ara(
+            sorgu,
+            adet=5
+        )
+
+        if not sonuclar:
+            await update.message.reply_text(
+                "Bu arama için görsel bulamadım."
+            )
+            return
+
+        sonuc = sonuclar[0]
+
+        gorsel_url = (
+            sonuc.get("image_url")
+            or sonuc.get("thumbnail_url")
+        )
+
+        # Görseli önce indiriyoruz
+        # Download the image first
+        async with httpx.AsyncClient(
+            timeout=20.0,
+            follow_redirects=True
+        ) as client:
+
+            response = await client.get(
+                gorsel_url,
+                headers={
+                    "User-Agent": "Mozilla/5.0"
+                }
+            )
+
+            response.raise_for_status()
+
+        buffer = io.BytesIO(
+            response.content
+        )
+
+        buffer.name = "brave_image.jpg"
+
+        await update.message.reply_photo(
+            photo=buffer,
+            caption=(
+                f"🔎 {sorgu}\n\n"
+                f"{sonuc.get('title', '')}"
+            )
+        )
+
+    except Exception as hata:
+        print(
+            f"Brave test görsel hatası: {hata}"
+        )
+
+        await update.message.reply_text(
+            f"Görsel arama testi başarısız oldu:\n{hata}"
+        )
+
 # Normal Telegram mesajlarını işle
 # Handle normal Telegram messages
 
@@ -1127,6 +1200,15 @@ app.add_handler(
     MessageHandler(
         filters.VOICE,
         ses_cevapla
+    )
+)
+
+# Brave görsel arama test komutu
+# Brave image search test command
+app.add_handler(
+    CommandHandler(
+        "testimage",
+        testimage
     )
 )
 
