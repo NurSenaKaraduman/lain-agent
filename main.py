@@ -122,6 +122,104 @@ MODELLER = [
     "gemini-3.5-flash",
 ]
 
+# Sena'nın mesajının görsel araması gerektirip gerektirmediğine karar ver
+# Decide whether Sena's message requires an image search
+async def gorsel_istegini_cozumle(mesaj: str):
+
+    karar_promptu = f"""
+{SYSTEM_PROMPT}
+
+Sena'nın mesajı:
+{mesaj}
+
+Sen Lain'sin.
+
+Elinde internette gerçek görseller arayabilen bir araç var.
+
+Sena senden bir görsel, fotoğraf, profil resmi, meme, görsel örnek
+veya internette bulabileceğin bir görüntü istiyorsa bu aracı kullanabilirsin.
+
+ÖNEMLİ:
+Sadece görsel hakkında konuşmak ile gerçekten görsel istemek farklıdır.
+Sena gerçekten bir görsel göndermeni veya bulmanı istiyorsa USE_IMAGE yaz.
+
+Görsel gerekmiyorsa yalnızca:
+NO_IMAGE
+
+Görsel gerekiyorsa tam olarak şu formatta cevap ver:
+
+USE_IMAGE
+SEARCH: Brave'de aranacak kısa ve iyi İngilizce sorgu
+CAPTION: Sena'ya fotoğrafla birlikte söylemek istediğin kısa doğal mesaj
+
+Başka hiçbir şey yazma.
+"""
+
+    son_hata = None
+
+    for model in MODELLER:
+
+        try:
+            response = await gemini_client.aio.models.generate_content(
+                model=model,
+                contents=karar_promptu
+            )
+
+            if not response.text:
+                continue
+
+            karar = response.text.strip()
+
+            print(
+                f"Görsel arama kararı: {karar}"
+            )
+
+            if not karar.startswith("USE_IMAGE"):
+                return None
+
+            sorgu = None
+            caption = None
+
+            for satir in karar.splitlines():
+
+                if satir.startswith("SEARCH:"):
+                    sorgu = satir.replace(
+                        "SEARCH:",
+                        "",
+                        1
+                    ).strip()
+
+                elif satir.startswith("CAPTION:"):
+                    caption = satir.replace(
+                        "CAPTION:",
+                        "",
+                        1
+                    ).strip()
+
+            if not sorgu:
+                return None
+
+            return {
+                "sorgu": sorgu,
+                "caption": caption or "Bunu seçtim."
+            }
+
+        except errors.ServerError as hata:
+            son_hata = hata
+            await asyncio.sleep(2)
+
+        except Exception as hata:
+            son_hata = hata
+            print(
+                f"Görsel karar hatası: {hata}"
+            )
+            await asyncio.sleep(1)
+
+    print(
+        f"Görsel kararı alınamadı: {son_hata}"
+    )
+
+    return None
 
 # Gemini'den güvenli şekilde cevap almaya çalış
 # Try to get a response from Gemini safely
@@ -1085,8 +1183,99 @@ async def cevapla(
 
     try:
 
-        # Gemini'den cevap al
-        # Get a response from Gemini
+        # Önce Lain bu mesaj için görsel aramak istiyor mu kontrol et
+        # First check whether Lain wants to search for an image
+        gorsel_istegi = await gorsel_istegini_cozumle(
+            kullanici_mesaji
+        )
+
+
+        if gorsel_istegi:
+
+            print(
+                f"Lain görsel arıyor: "
+                f"{gorsel_istegi['sorgu']}"
+            )
+
+            # Brave üzerinden aday görselleri bul
+            # Find candidate images through Brave
+            sonuclar = await brave_gorsel_ara(
+                gorsel_istegi["sorgu"],
+                adet=5
+            )
+
+
+            if sonuclar:
+
+                # Şimdilik ilk uygun sonucu kullan
+                # For now, use the first suitable result
+                sonuc = sonuclar[0]
+
+                gorsel_url = (
+                    sonuc.get("image_url")
+                    or sonuc.get("thumbnail_url")
+                )
+
+
+                # Görseli indir
+                # Download the image
+                async with httpx.AsyncClient(
+                    timeout=20.0,
+                    follow_redirects=True
+                ) as client:
+
+                    response = await client.get(
+                        gorsel_url,
+                        headers={
+                            "User-Agent": "Mozilla/5.0"
+                        }
+                    )
+
+                    response.raise_for_status()
+
+
+                buffer = io.BytesIO(
+                    response.content
+                )
+
+                buffer.name = "lain_image.jpg"
+
+
+                cevap = gorsel_istegi["caption"]
+
+
+                # Sena'nın mesajını hafızaya kaydet
+                # Save Sena's message to memory
+                mesaj_kaydet(
+                    "user",
+                    kullanici_mesaji
+                )
+
+
+                # Lain'in görsel gönderdiğini hafızaya kaydet
+                # Save that Lain sent an image
+                mesaj_kaydet(
+                    "assistant",
+                    (
+                        f"{cevap} "
+                        f"[Gönderilen görsel araması: "
+                        f"{gorsel_istegi['sorgu']}]"
+                    )
+                )
+
+
+                # Görseli gerçekten Telegram'a gönder
+                # Actually send the image to Telegram
+                await update.message.reply_photo(
+                    photo=buffer,
+                    caption=cevap
+                )
+
+                return
+
+
+        # Görsel gerekmiyorsa normal Lain konuşmasına devam et
+        # Continue with normal Lain conversation if no image is needed
         cevap = await geminiden_cevap_al(
             kullanici_mesaji
         )
