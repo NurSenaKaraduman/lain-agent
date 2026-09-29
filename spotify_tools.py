@@ -147,3 +147,93 @@ async def spotify_su_an_calan():
             "progress_ms"
         ),
     }
+
+# Spotify'daki en çok dinlenen şarkı ve sanatçıları getir
+# Get the user's top Spotify tracks and artists
+async def spotify_top_verileri_getir(
+    limit: int = 10
+):
+    access_token = (
+        await spotify_access_token_al()
+    )
+
+    headers = {
+        "Authorization": (
+            f"Bearer {access_token}"
+        )
+    }
+
+    zaman_araliklari = {
+        "son_4_hafta": "short_term",
+        "son_6_ay": "medium_term",
+        "uzun_donem": "long_term",
+    }
+
+    sonuc = {}
+
+    async with httpx.AsyncClient(
+        timeout=20.0
+    ) as client:
+
+        for isim, time_range in zaman_araliklari.items():
+
+            track_response = await client.get(
+                "https://api.spotify.com/v1/me/top/tracks",
+                headers=headers,
+                params={
+                    "time_range": time_range,
+                    "limit": limit,
+                },
+            )
+
+            track_response.raise_for_status()
+
+            artist_response = await client.get(
+                "https://api.spotify.com/v1/me/top/artists",
+                headers=headers,
+                params={
+                    "time_range": time_range,
+                    "limit": limit,
+                },
+            )
+
+            artist_response.raise_for_status()
+
+            track_data = track_response.json()
+            artist_data = artist_response.json()
+
+            sarkilar = []
+
+            for track in track_data.get(
+                "items",
+                []
+            ):
+                sanatcilar = ", ".join(
+                    artist["name"]
+                    for artist in track.get(
+                        "artists",
+                        []
+                    )
+                )
+
+                sarkilar.append(
+                    {
+                        "sarki": track.get("name"),
+                        "sanatci": sanatcilar,
+                    }
+                )
+
+            sanatcilar = [
+                artist.get("name")
+                for artist in artist_data.get(
+                    "items",
+                    []
+                )
+            ]
+
+            sonuc[isim] = {
+                "sarkilar": sarkilar,
+                "sanatcilar": sanatcilar,
+            }
+
+    return sonuc
