@@ -3,7 +3,10 @@ import asyncio
 import io
 import httpx
 from pathlib import Path
-from spotify_tools import spotify_su_an_calan
+from spotify_tools import (
+    spotify_su_an_calan,
+    spotify_top_verileri_getir,
+)
 
 from dotenv import load_dotenv
 
@@ -2079,10 +2082,30 @@ async def spotify_now(
             )
             return
 
+        # Spotify verisini Lain'e yorumlat
+        # Let Lain comment on the Spotify data
+        yorum = await geminiden_cevap_al(
+            f"""
+        Bu mesaj Sena'dan gelmiş bir normal mesaj değil.
+        Bu, Spotify aracından aldığın gerçek veridir.
+
+        Sena şu anda şunu dinliyor:
+
+        Şarkı: {bilgi['sarki']}
+        Sanatçı: {bilgi['sanatci']}
+        Albüm: {bilgi['album']}
+
+        Sena'ya Lain olarak doğal ve kısa bir yorum yap.
+        1-3 cümle yeterli.
+        Veride olmayan bir şeyi kesinmiş gibi uydurma.
+        Şarkı ve sanatçı isimlerini değiştirme.
+        """
+        )
+
         cevap = (
-            f"🎧 Şu an dinlediğin:\n"
-            f"{bilgi['sarki']} — {bilgi['sanatci']}\n"
-            f"Albüm: {bilgi['album']}"
+            f"🎧 {bilgi['sarki']} — "
+            f"{bilgi['sanatci']}\n\n"
+            f"{yorum}"
         )
 
         await update.message.reply_text(
@@ -2096,6 +2119,119 @@ async def spotify_now(
 
         await update.message.reply_text(
             "Spotify'a ulaşırken bir sorun çıktı."
+        )
+
+# Sena'nın Spotify müzik zevkini analiz et
+# Analyze Sena's Spotify listening taste
+async def spotify_analiz(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    user_id = update.effective_user.id
+
+    if ALLOWED_USER_ID and str(user_id) != ALLOWED_USER_ID:
+        await update.message.reply_text(
+            "Bu bot özel kullanıma ayrılmış."
+        )
+        return
+
+    try:
+        await update.message.reply_text(
+            "Spotify geçmişine bakıyorum..."
+        )
+
+        veri = await spotify_top_verileri_getir(
+            limit=10
+        )
+
+        satirlar = []
+
+        etiketler = {
+            "son_4_hafta": "SON 4 HAFTA",
+            "son_6_ay": "SON 6 AY",
+            "uzun_donem": "UZUN DÖNEM",
+        }
+
+        for anahtar, etiket in etiketler.items():
+
+            bolum = veri.get(
+                anahtar,
+                {}
+            )
+
+            satirlar.append(
+                f"\n--- {etiket} ---"
+            )
+
+            satirlar.append(
+                "En çok dinlenen sanatçılar:"
+            )
+
+            for index, sanatci in enumerate(
+                bolum.get(
+                    "sanatcilar",
+                    []
+                ),
+                start=1
+            ):
+                satirlar.append(
+                    f"{index}. {sanatci}"
+                )
+
+            satirlar.append(
+                "\nEn çok dinlenen şarkılar:"
+            )
+
+            for index, sarki in enumerate(
+                bolum.get(
+                    "sarkilar",
+                    []
+                ),
+                start=1
+            ):
+                satirlar.append(
+                    f"{index}. "
+                    f"{sarki['sarki']} — "
+                    f"{sarki['sanatci']}"
+                )
+
+        spotify_metni = "\n".join(
+            satirlar
+        )
+
+        analiz = await geminiden_cevap_al(
+            f"""
+Bu, Spotify aracından aldığın gerçek Sena verisidir:
+
+{spotify_metni}
+
+Bu veriyi Lain olarak analiz et.
+
+Özellikle:
+- son 4 hafta ile 6 ayı karşılaştır,
+- uzun dönem alışkanlıklarını fark et,
+- tekrar eden sanatçı ve şarkılara dikkat et,
+- yeni yükselen veya gerileyen ilgileri belirt,
+- yalnızca verinin desteklediği örüntülerden söz et.
+
+Sadece listeyi tekrar etme.
+Sena'nın müzik zevkine dair doğal ve ilginç bir analiz yap.
+"""
+        )
+
+        await uzun_mesaj_gonder(
+            update,
+            analiz
+        )
+
+    except Exception as hata:
+        print(
+            f"Spotify analiz hatası: {hata}"
+        )
+
+        await update.message.reply_text(
+            "Spotify analizini yaparken "
+            "bir sorun çıktı."
         )
 
 # Telegram uygulamasını oluştur
@@ -2167,6 +2303,13 @@ app.add_handler(
     MessageHandler(
         filters.VIDEO,
         video_cevapla
+    )
+)
+
+app.add_handler(
+    CommandHandler(
+        "spotianaliz",
+        spotify_analiz
     )
 )
 
