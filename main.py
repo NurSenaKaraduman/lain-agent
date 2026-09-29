@@ -1520,6 +1520,215 @@ Sena'nın ruh hali hakkında kesin varsayım yapma.
         except asyncio.CancelledError:
             pass
 
+
+# Telegram'dan gelen videoyu Gemini ile analiz et
+# Analyze a Telegram video with Gemini
+async def video_cevapla(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    user_id = update.effective_user.id
+
+    # Bot sadece izin verilen kullanıcı için çalışsın
+    # Allow the bot to work only for the authorized user
+    if ALLOWED_USER_ID and str(user_id) != ALLOWED_USER_ID:
+        await update.message.reply_text(
+            "Bu bot özel kullanıma ayrılmış."
+        )
+        return
+
+    video = update.message.video
+
+    if not video:
+        return
+
+    # Telegram Bot API indirme sınırını aşan videoları engelle
+    # Block videos exceeding Telegram Bot API download limit
+    maksimum_boyut = 20 * 1024 * 1024
+
+    if (
+        video.file_size is not None
+        and video.file_size > maksimum_boyut
+    ):
+        await update.message.reply_text(
+            "Bu video benim Telegram üzerinden indirebileceğim "
+            "boyuttan büyük. Şimdilik 20 MB altındaki videoları "
+            "gönderebilirsin."
+        )
+        return
+
+    typing_task = asyncio.create_task(
+        yaziyor_goster(
+            context.bot,
+            update.effective_chat.id
+        )
+    )
+
+    try:
+        # Telegram'daki video dosyasını al
+        # Get the video file from Telegram
+        telegram_dosyasi = await context.bot.get_file(
+            video.file_id
+        )
+
+        # Videoyu belleğe indir
+        # Download the video into memory
+        video_verisi = await telegram_dosyasi.download_as_bytearray()
+
+        mime_type = (
+            video.mime_type
+            or "video/mp4"
+        )
+
+        # Videoyla birlikte yazılan açıklamayı al
+        # Get the caption sent together with the video
+        kullanici_mesaji = (
+            update.message.caption
+            or "Bu videoyu incele ve doğal şekilde yorumla."
+        )
+
+        # Yakın konuşma geçmişini al
+        # Get recent conversation history
+        gecmis = hafiza_metni_olustur(
+            limit=15
+        )
+
+        video_promptu = f"""
+{SYSTEM_PROMPT}
+
+Sena ile yakın konuşma geçmişin:
+
+{gecmis}
+
+Sena sana bir video gönderdi.
+
+Videoyla birlikte söylediği şey:
+
+{kullanici_mesaji}
+
+Videonun görüntülerini ve içeriğini gerçekten incele.
+
+Videoda gördüğün şeyleri uydurma.
+Emin olmadığın bir ayrıntıyı kesinmiş gibi söyleme.
+
+Sena videoyla ilgili bir soru sorduysa doğrudan onu cevapla.
+Sadece video gönderdiyse videoya Lain olarak doğal şekilde tepki ver.
+
+Cevabın Sena ile normal konuşmandaki karakterinle uyumlu olsun.
+"""
+
+        contents = [
+            video_promptu,
+
+            # Gerçek video verisini Gemini'ye gönder
+            # Send the actual video data to Gemini
+            types.Part.from_bytes(
+                data=bytes(video_verisi),
+                mime_type=mime_type
+            )
+        ]
+
+        son_hata = None
+        cevap = None
+
+        # Gemini modellerini iki tur dene
+        # Try Gemini models for two rounds
+        for tur in range(1, 3):
+
+            print(
+                f"\n--- Video Gemini deneme turu {tur}/2 ---"
+            )
+
+            for model in MODELLER:
+
+                try:
+                    print(
+                        f"Video için Gemini deneniyor: {model}"
+                    )
+
+                    response = (
+                        await gemini_client.aio.models.generate_content(
+                            model=model,
+                            contents=contents
+                        )
+                    )
+
+                    if response.text:
+                        cevap = response.text.strip()
+
+                        print(
+                            f"Videoyu cevaplayan model: {model}"
+                        )
+
+                        break
+
+                except errors.ServerError as hata:
+                    son_hata = hata
+
+                    print(
+                        f"{model} video analizinde yoğun."
+                    )
+
+                    await asyncio.sleep(2)
+
+                except Exception as hata:
+                    son_hata = hata
+
+                    print(
+                        f"{model} video analiz hatası: {hata}"
+                    )
+
+                    await asyncio.sleep(1)
+
+            if cevap:
+                break
+
+            if tur == 1:
+                await asyncio.sleep(3)
+
+        if not cevap:
+            raise RuntimeError(
+                "Video Gemini tarafından analiz edilemedi. "
+                f"Son hata: {son_hata}"
+            )
+
+        # Video mesajını hafızaya kaydet
+        # Save the video message to memory
+        mesaj_kaydet(
+            "user",
+            f"[Video] {kullanici_mesaji}"
+        )
+
+        mesaj_kaydet(
+            "assistant",
+            cevap
+        )
+
+        # Lain'in cevabını Telegram'a gönder
+        # Send Lain's response to Telegram
+        await uzun_mesaj_gonder(
+            update,
+            cevap
+        )
+
+    except Exception as hata:
+        print(
+            f"Video işleme hatası: {hata}"
+        )
+
+        await update.message.reply_text(
+            "Videoyu işlerken bir sorun çıktı. "
+            "Biraz sonra tekrar deneyebilirsin."
+        )
+
+    finally:
+        typing_task.cancel()
+
+        try:
+            await typing_task
+        except asyncio.CancelledError:
+            pass
+
 # Brave üzerinden internette görsel ara
 # Search the web for images using Brave
 async def brave_gorsel_ara(
@@ -1901,6 +2110,15 @@ app.add_handler(
     MessageHandler(
         filters.VOICE,
         ses_cevapla
+    )
+)
+
+# Videoları Lain'e yönlendir
+# Route videos to Lain
+app.add_handler(
+    MessageHandler(
+        filters.VIDEO,
+        video_cevapla
     )
 )
 
