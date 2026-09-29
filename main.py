@@ -3,6 +3,7 @@ import asyncio
 import io
 import httpx
 from pathlib import Path
+from spotify_tools import spotify_su_an_calan
 
 from dotenv import load_dotenv
 
@@ -2055,7 +2056,47 @@ async def cevapla(
             pass
 
     
+# Spotify'da şu anda çalan parçayı göster
+# Show the currently playing Spotify track
+async def spotify_now(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    user_id = update.effective_user.id
 
+    if ALLOWED_USER_ID and str(user_id) != ALLOWED_USER_ID:
+        await update.message.reply_text(
+            "Bu bot özel kullanıma ayrılmış."
+        )
+        return
+
+    try:
+        bilgi = await spotify_su_an_calan()
+
+        if not bilgi:
+            await update.message.reply_text(
+                "Şu anda Spotify'da çalan bir şey göremiyorum."
+            )
+            return
+
+        cevap = (
+            f"🎧 Şu an dinlediğin:\n"
+            f"{bilgi['sarki']} — {bilgi['sanatci']}\n"
+            f"Albüm: {bilgi['album']}"
+        )
+
+        await update.message.reply_text(
+            cevap
+        )
+
+    except Exception as hata:
+        print(
+            f"Spotify hatası: {hata}"
+        )
+
+        await update.message.reply_text(
+            "Spotify'a ulaşırken bir sorun çıktı."
+        )
 
 # Telegram uygulamasını oluştur
 # Create the Telegram application
@@ -2091,6 +2132,13 @@ app.add_handler(
     CommandHandler(
         "ara",
         ara
+    )
+)
+
+app.add_handler(
+    CommandHandler(
+        "spotify",
+        spotify_now
     )
 )
 
