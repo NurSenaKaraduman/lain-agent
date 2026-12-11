@@ -121,6 +121,7 @@ async def spotify_su_an_calan():
     )
 
     return {
+        "url": (parca.get("external_urls") or {}).get("spotify"),
         "sarki": parca.get(
             "name",
             "Bilinmeyen şarkı"
@@ -219,12 +220,13 @@ async def spotify_top_verileri_getir(
                 sarkilar.append(
                     {
                         "sarki": track.get("name"),
+                        "url": (track.get("external_urls") or {}).get("spotify"),
                         "sanatci": sanatcilar,
                     }
                 )
 
             sanatcilar = [
-                artist.get("name")
+                {"ad": artist.get("name"), "url": (artist.get("external_urls") or {}).get("spotify")}
                 for artist in artist_data.get(
                     "items",
                     []
@@ -237,3 +239,23 @@ async def spotify_top_verileri_getir(
             }
 
     return sonuc
+
+async def spotify_son_dinlenenler(limit=10):
+    token = await spotify_access_token_al()
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.get(
+            "https://api.spotify.com/v1/me/player/recently-played",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"limit": min(50, max(1, limit))},
+        )
+        response.raise_for_status()
+        result = []
+        for item in response.json().get("items", []):
+            track = item.get("track") or {}
+            if track.get("name"):
+                result.append({
+                    "sarki": track["name"],
+                    "sanatci": ", ".join(a.get("name", "?") for a in track.get("artists", [])),
+                    "url": (track.get("external_urls") or {}).get("spotify"),
+                })
+        return result
