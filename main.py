@@ -2234,6 +2234,60 @@ Sena'nın müzik zevkine dair doğal ve ilginç bir analiz yap.
             "bir sorun çıktı."
         )
 
+# Opt-in autonomous controls and bounded research
+from autonomy import set_mode, get_status
+from agent_research import research_and_review
+
+def otonom_yetkili(update):
+    return bool(
+        ALLOWED_USER_ID and update.effective_user and update.effective_chat
+        and str(update.effective_user.id) == ALLOWED_USER_ID
+        and update.effective_chat.type == "private"
+    )
+
+async def otonom_komut(update, context):
+    if not otonom_yetkili(update):
+        return
+    command = update.message.text.split()[0].split("@")[0].lower()
+    try:
+        if command == "/otonomac":
+            await asyncio.to_thread(set_mode, "checkin")
+            await update.message.reply_text("Günlük check-in açık (18:00-23:00). /otonomkapat ile durdur.")
+        elif command == "/otonomkonu":
+            topic = " ".join(context.args)
+            if not topic or len(topic) > 500:
+                await update.message.reply_text("Kullanım: /otonomkonu <kamusal araştırma konusu>")
+                return
+            await asyncio.to_thread(set_mode, "research", topic)
+            await update.message.reply_text("Günlük kamusal araştırma açık. /otonomkapat ile durdur.")
+        elif command == "/otonomkapat":
+            await asyncio.to_thread(set_mode, "off")
+            await update.message.reply_text("Otonom mesajlar kapalı.")
+        else:
+            mode, topic, last = await asyncio.to_thread(get_status)
+            await update.message.reply_text(
+                f"Mod: {mode}\nKonu: {topic or '-'}\nSon çalışma: {last or '-'}\n"
+                "Otomatik çalışma ayrıca zamanlayıcı gerektirir."
+            )
+    except Exception as exc:
+        print(f"Autonomy command failed: {type(exc).__name__}")
+        await update.message.reply_text("Otonom ayar değiştirilemedi.")
+
+async def arastir_komut(update, context):
+    if not otonom_yetkili(update):
+        return
+    query = " ".join(context.args).strip()
+    if not query or len(query) > 500:
+        await update.message.reply_text("Kullanım: /arastir <kamusal araştırma konusu>")
+        return
+    await update.message.reply_text("Researcher araştırıyor; Reviewer taslağı kontrol edecek.")
+    try:
+        result = await research_and_review(query, gemini_client, MODELLER)
+        await uzun_mesaj_gonder(update, result.format())
+    except Exception as exc:
+        print(f"Research command failed: {type(exc).__name__}")
+        await update.message.reply_text("Kaynaklı araştırma tamamlanamadı.")
+
 # Telegram uygulamasını oluştur
 # Create the Telegram application
 app = (
@@ -2321,6 +2375,11 @@ app.add_handler(
         testimage
     )
 )
+
+app.add_handler(CommandHandler("arastir", arastir_komut))
+app.add_handler(CommandHandler(
+    ["otonomac", "otonomkonu", "otonomkapat", "otonomdurum"], otonom_komut
+))
 
 # Normal yazılı mesajları Lain'e yönlendir
 # Route normal text messages to Lain
