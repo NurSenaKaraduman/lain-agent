@@ -1,0 +1,20 @@
+name: Autonomous v1 tests
+on:
+  push:
+    branches: [lain-autonomous-v1]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m py_compile main.py autonomy.py agent_research.py spotify_tools.py
+      - run: python -m unittest discover -s tests -v
