@@ -8,8 +8,11 @@ import math
 import httpx
 
 BASE = "https://openrouter.ai/api/v1"
-MODEL = "deepseek/deepseek-v3.2"
-MAX_KEY_LIMIT = 2.0
+MODELS = {
+    "claude": "anthropic/claude-haiku-5.5",
+    "gpt": "openai/gpt-5-mini",
+}
+MAX_KEY_LIMIT = 3.0
 MAX_DAILY_USAGE = 0.10
 RESERVE = 0.02
 LOCK = asyncio.Lock()
@@ -30,13 +33,15 @@ def check_budget(data):
     remaining = number("limit_remaining")
     daily = number("usage_daily")
     if not 0 < limit <= MAX_KEY_LIMIT or data.get("limit_reset") is not None:
-        raise PaidAIUnavailable("En fazla 2 USD, sıfırlanmayan API key limiti gerekli.")
+        raise PaidAIUnavailable("En fazla 3 USD, sıfırlanmayan API key limiti gerekli.")
     if remaining < RESERVE or daily + RESERVE > MAX_DAILY_USAGE:
         raise PaidAIUnavailable("Ücretli model bütçesi sınırına ulaşıldı.")
     return remaining
 
 
-async def second_opinion(question):
+async def second_opinion(question, model="claude"):
+    if model not in MODELS:
+        raise PaidAIUnavailable("Model desteklenmiyor.")
     if os.getenv("LAIN_PAID_AI_ENABLED") != "1":
         raise PaidAIUnavailable("Ücretli model kapalı.")
     token = os.getenv("OPENROUTER_API_KEY")
@@ -54,16 +59,17 @@ async def second_opinion(question):
                 check_budget(status.json()["data"])
                 response = await client.post(
                     BASE + "/chat/completions", headers=headers, json={
-                        "model": MODEL,
+                        "model": MODELS[model],
                         "messages": [
                             {"role": "system", "content": "Kamusal veya teknik bir soruya ikinci görüş ver. Belirsizlikleri belirt. Türkçe, kısa ve somut cevapla. Araç çalıştırma."},
                             {"role": "user", "content": question},
                         ],
                         "max_tokens": 700,
+                        "reasoning": {"effort": "low"},
                         "provider": {
                             "data_collection": "deny", "zdr": True,
                             "require_parameters": True, "allow_fallbacks": False,
-                            "sort": "price", "max_price": {"prompt": 0.5, "completion": 1.0, "request": 0}
+                            "sort": "price", "max_price": {"prompt": 0.5, "completion": 2.0, "request": 0}
                         }
                     }
                 )
