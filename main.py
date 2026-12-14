@@ -6,7 +6,10 @@ from pathlib import Path
 from spotify_tools import (
     spotify_su_an_calan,
     spotify_top_verileri_getir,
+    spotify_son_dinlenenler,
 )
+from music_display import spotify_intent, format_now, format_top, format_recent
+from paid_ai import second_opinion, PaidAIUnavailable
 
 from dotenv import load_dotenv
 
@@ -1926,6 +1929,12 @@ async def cevapla(
 
     try:
 
+        # Route Spotify requests locally before sending text to a model.
+        intent = spotify_intent(kullanici_mesaji)
+        if intent:
+            await spotify_goster(update, intent)
+            return
+
         # Önce Lain bu mesaj için görsel aramak istiyor mu kontrol et
         # First check whether Lain wants to search for an image
         gorsel_istegi = await gorsel_istegini_cozumle(
@@ -2059,180 +2068,50 @@ async def cevapla(
             pass
 
     
-# Spotify'da şu anda çalan parçayı göster
-# Show the currently playing Spotify track
-async def spotify_now(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-    user_id = update.effective_user.id
-
-    if ALLOWED_USER_ID and str(user_id) != ALLOWED_USER_ID:
-        await update.message.reply_text(
-            "Bu bot özel kullanıma ayrılmış."
-        )
+# Spotify data is displayed directly, never passed to a language model.
+async def spotify_goster(update, intent):
+    if not otonom_yetkili(update):
         return
-
     try:
-        bilgi = await spotify_su_an_calan()
-
-        if not bilgi:
-            await update.message.reply_text(
-                "Şu anda Spotify'da çalan bir şey göremiyorum."
-            )
+        if intent == "now":
+            message = format_now(await spotify_su_an_calan())
+        elif intent == "recent":
+            message = format_recent(await spotify_son_dinlenenler(limit=10))
+        elif intent == "top":
+            await update.message.reply_text("Spotify sıralamalarını getiriyorum...")
+            message = format_top(await spotify_top_verileri_getir(limit=10))
+        else:
             return
+        await uzun_mesaj_gonder(update, message)
+    except Exception as exc:
+        print(f"Spotify request failed: {type(exc).__name__}")
+        await update.message.reply_text("Spotify verisi alınamadı. Bağlantı veya izinleri kontrol et.")
 
-        # Spotify verisini Lain'e yorumlat
-        # Let Lain comment on the Spotify data
-        yorum = await geminiden_cevap_al(
-            f"""
-        Bu mesaj Sena'dan gelmiş bir normal mesaj değil.
-        Bu, Spotify aracından aldığın gerçek veridir.
+async def spotify_now(update, context):
+    await spotify_goster(update, "now")
 
-        Sena şu anda şunu dinliyor:
+async def spotify_analiz(update, context):
+    await spotify_goster(update, "top")
 
-        Şarkı: {bilgi['sarki']}
-        Sanatçı: {bilgi['sanatci']}
-        Albüm: {bilgi['album']}
+async def spotify_son(update, context):
+    await spotify_goster(update, "recent")
 
-        Sena'ya Lain olarak doğal ve kısa bir yorum yap.
-        1-3 cümle yeterli.
-        Veride olmayan bir şeyi kesinmiş gibi uydurma.
-        Şarkı ve sanatçı isimlerini değiştirme.
-        """
-        )
-
-        cevap = (
-            f"🎧 {bilgi['sarki']} — "
-            f"{bilgi['sanatci']}\n\n"
-            f"{yorum}"
-        )
-
-        await update.message.reply_text(
-            cevap
-        )
-
-    except Exception as hata:
-        print(
-            f"Spotify hatası: {hata}"
-        )
-
-        await update.message.reply_text(
-            "Spotify'a ulaşırken bir sorun çıktı."
-        )
-
-# Sena'nın Spotify müzik zevkini analiz et
-# Analyze Sena's Spotify listening taste
-async def spotify_analiz(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-    user_id = update.effective_user.id
-
-    if ALLOWED_USER_ID and str(user_id) != ALLOWED_USER_ID:
-        await update.message.reply_text(
-            "Bu bot özel kullanıma ayrılmış."
-        )
+async def ikinci_gorus(update, context):
+    if not otonom_yetkili(update):
         return
-
+    model = update.message.text.split()[0].split("@")[0].lower().lstrip("/")
+    question = " ".join(context.args).strip()
+    if not question or len(question) > 3000:
+        await update.message.reply_text(f"Kullanım: /{model} <kamusal veya teknik soru, en fazla 3000 karakter>")
+        return
     try:
-        await update.message.reply_text(
-            "Spotify geçmişine bakıyorum..."
-        )
-
-        veri = await spotify_top_verileri_getir(
-            limit=10
-        )
-
-        satirlar = []
-
-        etiketler = {
-            "son_4_hafta": "SON 4 HAFTA",
-            "son_6_ay": "SON 6 AY",
-            "uzun_donem": "UZUN DÖNEM",
-        }
-
-        for anahtar, etiket in etiketler.items():
-
-            bolum = veri.get(
-                anahtar,
-                {}
-            )
-
-            satirlar.append(
-                f"\n--- {etiket} ---"
-            )
-
-            satirlar.append(
-                "En çok dinlenen sanatçılar:"
-            )
-
-            for index, sanatci in enumerate(
-                bolum.get(
-                    "sanatcilar",
-                    []
-                ),
-                start=1
-            ):
-                satirlar.append(
-                    f"{index}. {sanatci}"
-                )
-
-            satirlar.append(
-                "\nEn çok dinlenen şarkılar:"
-            )
-
-            for index, sarki in enumerate(
-                bolum.get(
-                    "sarkilar",
-                    []
-                ),
-                start=1
-            ):
-                satirlar.append(
-                    f"{index}. "
-                    f"{sarki['sarki']} — "
-                    f"{sarki['sanatci']}"
-                )
-
-        spotify_metni = "\n".join(
-            satirlar
-        )
-
-        analiz = await geminiden_cevap_al(
-            f"""
-Bu, Spotify aracından aldığın gerçek Sena verisidir:
-
-{spotify_metni}
-
-Bu veriyi Lain olarak analiz et.
-
-Özellikle:
-- son 4 hafta ile 6 ayı karşılaştır,
-- uzun dönem alışkanlıklarını fark et,
-- tekrar eden sanatçı ve şarkılara dikkat et,
-- yeni yükselen veya gerileyen ilgileri belirt,
-- yalnızca verinin desteklediği örüntülerden söz et.
-
-Sadece listeyi tekrar etme.
-Sena'nın müzik zevkine dair doğal ve ilginç bir analiz yap.
-"""
-        )
-
-        await uzun_mesaj_gonder(
-            update,
-            analiz
-        )
-
-    except Exception as hata:
-        print(
-            f"Spotify analiz hatası: {hata}"
-        )
-
-        await update.message.reply_text(
-            "Spotify analizini yaparken "
-            "bir sorun çıktı."
-        )
+        answer = await second_opinion(question, model)
+        await uzun_mesaj_gonder(update, f"{model.upper()} • ikinci görüş\n\n{answer}")
+    except PaidAIUnavailable as exc:
+        await update.message.reply_text(str(exc))
+    except Exception as exc:
+        print(f"Second opinion failed: {type(exc).__name__}")
+        await update.message.reply_text("Ücretli model kullanılamadı; otomatik tekrar yapılmadı.")
 
 # Opt-in autonomous controls and bounded research
 from autonomy import set_mode, get_status
@@ -2376,6 +2255,8 @@ app.add_handler(
     )
 )
 
+app.add_handler(CommandHandler("spotison", spotify_son))
+app.add_handler(CommandHandler(["claude", "gpt"], ikinci_gorus))
 app.add_handler(CommandHandler("arastir", arastir_komut))
 app.add_handler(CommandHandler(
     ["otonomac", "otonomkonu", "otonomkapat", "otonomdurum"], otonom_komut
@@ -2397,11 +2278,11 @@ print(
 )
 
 print(
-    "LAIN SURUM: HAFIZA-KONTROL-V2"
+    "LAIN SURUM: AUTONOMOUS-V1"
 )
 
 print(
-    "SQLite hafızası aktif. "
+    "Neon PostgreSQL hafızası aktif. "
     "Yakın bağlam limiti: 15 mesaj."
 )
 
