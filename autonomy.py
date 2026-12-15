@@ -69,6 +69,78 @@ def get_status():
         return mode, topic, cur.fetchone()
 
 
+def describe_status(mode, last):
+    labels = {"off": "kapalı", "checkin": "günlük check-in", "research": "günlük araştırma"}
+    status = labels.get(mode, "bilinmiyor")
+    latest = f"{last[0].isoformat()} — {last[1]}" if last else "Henüz kayıt yok"
+    return f"Mod: {status}\nSon çalışma: {latest}"
+
+
+def capability_context():
+    # Read actual shared state, not a model's recollection.
+    base = (
+        "Lain, GitHub Actions üzerinde bağımsız heartbeat çalıştırabilen bir Telegram ajanıdır. "
+        "Bu mekanizma normal sohbetten ayrıdır ve Render uyurken de çalışabilir. "
+        "Türkiye saatiyle 18.17, 20.17 ve 22.17 için planlanmıştır; "
+        "gecikmeler olabilir, günde en fazla bir gönderim denenir. "
+        "Scheduler'ın şu an çalışıp çalışmadığını bu sohbet doğrudan ölçemez. "
+        "Kullanıcı /otonomac, /otonomkapat ve /otonomdurum ile kontrol eder. "
+        "Sessizlik acil durum değildir; dış kişilere veya kurumlara ulaşılmaz. "
+        "Researcher ve Reviewer /arastir komutuyla çalışır. "
+        "Spotify verileri ayrı araçla gösterilir; Claude/GPT ancak ayrıca etkinleştirilirse kullanılabilir."
+    )
+    try:
+        mode, _, last = get_status()
+        return base + "\nVeritabanından okunan gerçek durum:\n" + describe_status(mode, last)
+    except Exception as exc:
+        print("Autonomy status unavailable:", type(exc).__name__)
+        return base + "\nAnlık görev durumu okunamadı; gönderim yapıldığını varsayma."
+
+
+def record_delivery(day, message):
+    # Persist the delivery status and conversation entry in one transaction.
+    # Never retry Telegram delivery if this transaction fails.
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute("""
+            UPDATE lain_autonomy_runs SET status='sent' WHERE local_day=%s
+        """, (day,))
+        cur.execute("""
+            INSERT INTO messages(role, content, created_at)
+            VALUES (%s, %s, %s)
+        """, ("assistant", "[Otonom olarak gönderilen mesaj] " + message,
+              datetime.now(TZ).isoformat()))
+
+
+async def compose_checkin(client, models, day):
+    # Do not read private conversation history in the external runner.
+    # Generate one optional neutral, low-pressure greeting with a fixed fallback.
+    fallback = "Günün nasıl geçti? Müsait olduğunda anlatırsın. 🌙"
+    if client is None:
+        return fallback
+    try:
+        from google.genai import types
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model=next(iter(models)),
+                contents=f"Türkiye'de tarih {day.isoformat()}. Türkçe kısa bir akşam selamı yaz.",
+                config=types.GenerateContentConfig(
+                    system_instruction=(
+                        "Lain adlı kişisel asistanın olarak tek cümlelik doğal bir selam yaz. "
+                        "Kullanıcının ne yaptığını, ruh halini veya sessizliğini varsayma. "
+                        "Baskı, suçluluk, acil durum, romantik bağımlılık veya cevap talebi oluşturma. "
+                        "Soru sormak zorunda değilsin. En fazla 180 karakter."
+                    ),
+                    max_output_tokens=160,
+                ),
+            ), timeout=20,
+        )
+        answer = (response.text or "").strip()
+        return answer if 0 < len(answer) <= 180 else fallback
+    except Exception as exc:
+        print("Check-in generation fallback:", type(exc).__name__)
+        return fallback
+
+
 def in_window(now):
     # 18:00-22:59 local time, once per local calendar day.
     return 18 <= now.astimezone(TZ).hour < 23
@@ -123,7 +195,7 @@ async def heartbeat(bot, chat_id, client, models=DEFAULT_MODELS, now=None):
     day, mode, topic, revision = job
     try:
         if mode == "checkin":
-            message = "Günün nasıl geçti? Müsait olduğunda anlatırsın. 🌙"
+            message = await compose_checkin(client, models, day)
         else:
             if client is None:
                 raise RuntimeError("Research client missing")
@@ -139,7 +211,11 @@ async def heartbeat(bot, chat_id, client, models=DEFAULT_MODELS, now=None):
         if len(message) > 3900:
             message = message[:3899] + "…"
         await bot.send_message(chat_id=chat_id, text=message)
-        await asyncio.to_thread(finish, day, "sent")
+        try:
+            await asyncio.to_thread(record_delivery, day, message)
+        except Exception as exc:
+            print("Delivery memory unavailable:", type(exc).__name__)
+            await asyncio.to_thread(finish, day, "sent")
         return "sent"
     except Exception as exc:
         await asyncio.to_thread(finish, day, "failed")
