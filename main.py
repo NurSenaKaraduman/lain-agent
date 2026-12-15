@@ -762,6 +762,8 @@ CHOICE değeri yalnızca gösterilen aday numaralarından biri olmalı.
 # Try to get a response from Gemini safely
 async def geminiden_cevap_al(mesaj):
 
+    yetenekler = await asyncio.to_thread(capability_context)
+
     son_hata: Exception | None = None
 
 
@@ -843,6 +845,10 @@ async def geminiden_cevap_al(mesaj):
 Bu çalışma ortamı bilgisi gerçektir.
 Sena çalışma ortamını sorduğunda bu bilgiyi kullan.
 Çalışma ortamını tahmin etme veya uydurma.
+
+Güncel uygulama yetenekleri ve görev durumu (çalışma zamanı verisi):
+{yetenekler}
+Bu bilgi eski sohbet kayıtlarından veya persona dosyasındaki eski yetenek tanımlarından önceliklidir. Gerçekleşmemiş eylemleri gerçekleşmiş gibi anlatma.
 
 Aşağıda Sena ile yaptığın yakın konuşmaların bir kısmı bulunuyor.
 
@@ -2114,7 +2120,7 @@ async def ikinci_gorus(update, context):
         await update.message.reply_text("Ücretli model kullanılamadı; otomatik tekrar yapılmadı.")
 
 # Opt-in autonomous controls and bounded research
-from autonomy import set_mode, get_status
+from autonomy import set_mode, get_status, capability_context, describe_status
 from agent_research import research_and_review
 
 def otonom_yetkili(update):
@@ -2145,8 +2151,9 @@ async def otonom_komut(update, context):
         else:
             mode, topic, last = await asyncio.to_thread(get_status)
             await update.message.reply_text(
-                f"Mod: {mode}\nKonu: {topic or '-'}\nSon çalışma: {last or '-'}\n"
-                "Otomatik çalışma ayrıca zamanlayıcı gerektirir."
+                f"{describe_status(mode, last)}\nKonu: {topic or '-'}\n"
+                "Planlanan kontroller (Türkiye): 18.17, 20.17, 22.17.\n"
+                "Zamanlayıcının anlık durumu GitHub Actions üzerinden doğrulanır."
             )
     except Exception as exc:
         print(f"Autonomy command failed: {type(exc).__name__}")
